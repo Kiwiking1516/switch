@@ -1,0 +1,17 @@
+name: Bug report
+description: Something doesn't work
+labels: [bug]
+body:
+  - type: input
+    attributes: {label: Windows program or game, description: Name and version}
+  - type: input
+    attributes: {label: Mac and macOS version, placeholder: "M2, macOS 15.5"}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: Steps}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: Expected and actual}
+    validations: {required: true}
+  - type: textarea
+    attributes: {label: Messages or logs, description: Remove your user name from paths first.}
