@@ -1,15 +1,19 @@
 // A bottle manager: separate Windows setups ("bottles"), their programs and settings.
 
 mod engine;
+mod icon;
+mod look;
 mod unity;
 
-use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, pos2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2};
+use look::{bold, palette, Glyph};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 // Bottle types in the original's sort order (_get_template_key: order, name, id).
 // 32-bit = id not ending in "_64" (template_list), hidden unless Enable32BitBottles.
@@ -55,11 +59,6 @@ const WIN_H: f32 = 680.0;
 const WINE_EXTRAS: [&str; 3] = ["Internet Explorer", "Windows Media Player", "Windows NT"];
 const QUICK_EXIT: Duration = Duration::from_secs(20);
 const RESCAN_EVERY: Duration = Duration::from_secs(2);
-
-const ACCENT: Color32 = Color32::from_rgb(0, 122, 255);
-const SIDEBAR_BG: Color32 = Color32::from_rgb(236, 236, 238);
-const HEADER_GRAY: Color32 = Color32::from_rgb(134, 134, 139);
-const RED: Color32 = Color32::from_rgb(200, 40, 30);
 
 fn template_name(id: &str) -> &str {
     TEMPLATES.iter().find(|t| t.0 == id).map_or("Unknown", |t| t.1)
@@ -323,7 +322,9 @@ fn collect(dir: &Path, depth: u32, ext: &str, out: &mut Vec<Launcher>) {
             }
         } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext)) {
             let name = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
-            if !name.to_lowercase().starts_with("unins") {
+            let low = name.to_lowercase();
+            // uninstallers and Unity's crash reporter come with programs; nobody starts them
+            if !low.starts_with("unins") && !low.starts_with("unitycrashhandler") {
                 out.push(Launcher { name, path: p });
             }
         }
@@ -346,6 +347,8 @@ fn windows_version(template: &str) -> &'static str {
 struct Job {
     child: Child,
     what: String,
+    /// The file that was started; empty for tools like winecfg.
+    program: PathBuf,
     setup: bool,
     started: Instant,
 }
@@ -363,6 +366,15 @@ enum Progress {
 enum Confirm {
     MSync,
     HighRes,
+}
+
+/// What the main area shows. `Bottle` and `Settings` are about the selected bottle.
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Library,
+    Running,
+    Bottle,
+    Settings,
 }
 
 enum Dialog {
@@ -391,10 +403,15 @@ struct App {
     frame: u32,
     scanned: Instant,
     jobs: Vec<Job>,
+    view: View,
+    /// The program last started from here, and when.
+    last: Option<(PathBuf, SystemTime)>,
+    /// Each program's picture, with the file size it was read at.
+    icons: HashMap<PathBuf, (u64, Option<egui::TextureHandle>)>,
 }
 
 impl App {
-    fn new(base: PathBuf, screenshot: Option<PathBuf>) -> Self {
+    fn new(base: PathBuf, screenshot: Option<PathBuf>, live: bool) -> Self {
         let mut app = App {
             root: base.join("Bottles"),
             default_engine: fs::read_to_string(base.join("default-engine")).map(|s| s.trim().to_string()).unwrap_or_else(|_| engine::BUILTIN.id.into()),
@@ -408,17 +425,22 @@ impl App {
             renaming: None,
             status: String::new(),
             host: Host::detect(),
-            sample: screenshot.is_some(),
+            sample: screenshot.is_some() && !live,
             screenshot,
             frame: 0,
             scanned: Instant::now(),
             jobs: vec![],
+            view: View::Library,
+            last: None,
+            icons: HashMap::new(),
         };
+        app.last = fs::read_to_string(app.base.join("last-played")).ok().and_then(|path| Some((PathBuf::from(path), fs::metadata(app.base.join("last-played")).ok()?.modified().ok()?)));
         if app.sample {
             app.bottles = sample_bottles();
+            app.last = app.bottles[0].launchers.first().map(|l| (l.path.clone(), SystemTime::now()));
         } else {
             app.reload();
-            if !app.default_ready {
+            if !app.default_ready && app.screenshot.is_none() {
                 app.dialog = Dialog::Engine;
             }
         }
@@ -508,13 +530,62 @@ impl App {
         self.refresh_engines();
     }
 
-    /// Installers run on their own, so look again rather than wait to be told.
-    // ponytail: polls Program Files of the selected bottle; use file system events if big bottles stutter.
-    fn rescan_selected(&mut self) {
+    fn running(&self, program: &Path) -> bool {
+        self.jobs.iter().any(|j| !j.setup && !j.what.is_empty() && j.program == program)
+    }
+
+    /// The programs the current view lists, as (bottle, program).
+    fn shown(&self) -> Vec<(usize, Launcher)> {
+        let wanted = self.search.to_lowercase();
+        let mut list: Vec<(usize, Launcher)> = self
+            .bottles
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.view != View::Bottle || *i == self.selected)
+            .flat_map(|(i, b)| b.launchers.iter().map(move |l| (i, l.clone())))
+            .filter(|(_, l)| l.name.to_lowercase().contains(&wanted) && (self.view != View::Running || self.running(&l.path)))
+            .collect();
+        list.sort_by(|a, b| natural_cmp(&a.1.name, &b.1.name));
+        list
+    }
+
+    fn remember(&mut self, program: &Path) {
+        self.last = Some((program.to_path_buf(), SystemTime::now()));
         if !self.sample {
-            if let Some(b) = self.bottles.get_mut(self.selected) {
-                b.scan();
+            if let Err(e) = fs::write(self.base.join("last-played"), program.to_string_lossy().as_bytes()) {
+                self.status = format!("Couldn't remember what you played: {e}");
             }
+        }
+    }
+
+    fn play(&mut self, bottle: usize, program: &Path) {
+        self.selected = bottle;
+        let before = self.jobs.len();
+        self.run_file(program);
+        if self.jobs.len() > before {
+            self.remember(program);
+        }
+    }
+
+    // ponytail: reads each program once, on the UI thread; use a thread if a big library stutters.
+    fn icon(&mut self, ctx: &egui::Context, bottle: usize, program: &Path) -> Option<egui::TextureHandle> {
+        let size = fs::metadata(program).map_or(0, |m| m.len());
+        if self.icons.get(program).is_none_or(|(at, _)| *at != size) {
+            let picture = icon::load(program, &self.bottles[bottle].dir.join("drive_c")).map(|img| {
+                let pixels = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
+                let smooth = egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+                ctx.load_texture(program.to_string_lossy(), pixels, smooth)
+            });
+            self.icons.insert(program.to_path_buf(), (size, picture));
+        }
+        self.icons[program].1.clone()
+    }
+
+    /// Installers run on their own, so look again rather than wait to be told.
+    // ponytail: polls Program Files of every bottle; use file system events if big libraries stutter.
+    fn rescan(&mut self) {
+        if !self.sample {
+            self.bottles.iter_mut().for_each(Bottle::scan);
         }
     }
 
@@ -534,6 +605,7 @@ impl App {
         // New bottles go to the end of the list and get selected.
         self.bottles.push(b);
         self.selected = self.bottles.len() - 1;
+        self.view = View::Bottle;
         self.set_up_bottle();
         Ok(())
     }
@@ -566,6 +638,7 @@ impl App {
         if ok {
             self.bottles.remove(self.selected);
             self.selected = self.selected.min(self.bottles.len().saturating_sub(1));
+            self.view = View::Library;
             self.status = format!("Deleted the '{name}' bottle.");
         } else {
             self.status = format!("Could not delete '{name}'.");
@@ -606,7 +679,8 @@ impl App {
         let what = args.last().map(|a| Path::new(a).file_name().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_default();
         self.status = match cmd.spawn() {
             Ok(child) => {
-                self.jobs.push(Job { child, what, setup: false, started: Instant::now() });
+                let program = args.last().map(PathBuf::from).unwrap_or_default();
+                self.jobs.push(Job { child, what, program, setup: false, started: Instant::now() });
                 format!("Started in '{}'.", self.bottles[self.selected].name)
             }
             Err(e) => format!("Unable to start this application: {e}"),
@@ -624,7 +698,7 @@ impl App {
         match cmd.args(["winecfg", "-v", version]).spawn() {
             Ok(child) => {
                 self.status = format!("Setting up '{name}'… this takes about a minute.");
-                self.jobs.push(Job { child, what: name, setup: true, started: Instant::now() });
+                self.jobs.push(Job { child, what: name, program: PathBuf::new(), setup: true, started: Instant::now() });
             }
             Err(e) => self.status = format!("Couldn't set up '{name}': {e}"),
         }
@@ -681,23 +755,6 @@ impl App {
 
     // ---------- UI ----------
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_centered(|ui| {
-            ui.add_space(6.0);
-            if ui.add(egui::Button::new(RichText::new("+  New Bottle").size(13.0))).clicked() {
-                self.open_new_dialog();
-            }
-            let has = !self.bottles.is_empty();
-            if ui.add_enabled(has, egui::Button::new(RichText::new("⬇  Install").size(13.0))).clicked() {
-                self.install();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(6.0);
-                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("🔍 Search").desired_width(200.0));
-            });
-        });
-    }
-
     fn install(&mut self) {
         if self.sample {
             return;
@@ -707,14 +764,34 @@ impl App {
         }
     }
 
+    /// Empty space at the top of the window moves it, as a title bar would.
+    fn drag_window(ui: &mut egui::Ui, rect: Rect) {
+        if ui.interact(rect, ui.id().with("drag"), Sense::drag()).drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+    }
+
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(10.0);
-        ui.label(RichText::new("BOTTLES").size(11.0).strong().color(HEADER_GRAY));
-        ui.add_space(4.0);
+        let top = ui.available_rect_before_wrap();
+        Self::drag_window(ui, Rect::from_min_size(top.min, Vec2::new(top.width(), 40.0)));
+        ui.add_space(40.0); // the window's close and zoom buttons sit here
+        let count: usize = self.bottles.iter().map(|b| b.launchers.len()).sum();
+        if look::nav_row(ui, Glyph::Grid, "Library", Some(count), self.view == View::Library).clicked() {
+            self.view = View::Library;
+        }
+        let running = self.bottles.iter().flat_map(|b| &b.launchers).filter(|l| self.running(&l.path)).count();
+        if look::nav_row(ui, Glyph::Bolt, "Running", Some(running), self.view == View::Running).clicked() {
+            self.view = View::Running;
+        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(bold("Bottles", 11.0).color(palette(ui).dim));
+        });
         let mut commit: Option<(usize, String)> = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        let footer = 74.0;
+        egui::ScrollArea::vertical().max_height((ui.available_height() - footer).max(60.0)).show(ui, |ui| {
             for i in 0..self.bottles.len() {
-                // In-place rename, as in -[MainWindowController renameBottle:].
                 if let Some((ri, text)) = &mut self.renaming {
                     if *ri == i {
                         let before = text.clone();
@@ -731,25 +808,19 @@ impl App {
                         continue;
                     }
                 }
-                let sel = i == self.selected;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
-                let p = ui.painter();
-                if sel {
-                    p.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(210, 210, 215));
-                } else if resp.hovered() {
-                    p.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(225, 225, 229));
-                }
-                let icon = egui::Rect::from_center_size(rect.left_center() + Vec2::new(16.0, 0.0), Vec2::new(10.0, 16.0));
-                p.rect_filled(icon, CornerRadius::same(3), bottle_color(&self.bottles[i].name));
-                p.text(rect.left_center() + Vec2::new(30.0, 0.0), egui::Align2::LEFT_CENTER, &self.bottles[i].name, egui::FontId::proportional(13.0), Color32::from_rgb(30, 30, 32));
+                let on = i == self.selected && matches!(self.view, View::Bottle | View::Settings);
+                let b = &self.bottles[i];
+                let resp = look::nav_row(ui, Glyph::Bottle, &b.name, Some(b.launchers.len()), on);
                 if resp.clicked() {
                     self.selected = i;
+                    self.view = View::Bottle;
                 }
                 if resp.double_clicked() {
                     self.renaming = Some((i, self.bottles[i].name.clone()));
                 }
                 resp.context_menu(|ui| {
                     self.selected = i;
+                    self.view = View::Bottle;
                     if ui.button("Rename Bottle…").clicked() {
                         self.renaming = Some((i, self.bottles[i].name.clone()));
                         ui.close();
@@ -760,93 +831,224 @@ impl App {
                     }
                 });
             }
+            if look::nav_row(ui, Glyph::Plus, "New bottle", None, false).clicked() {
+                self.open_new_dialog();
+            }
         });
         if let Some((i, name)) = commit {
-            match self.rename_bottle(i, &name) {
-                Ok(_) => self.renaming = None,
-                Err(e) => {
-                    self.status = e;
-                    self.renaming = None;
+            if let Err(e) = self.rename_bottle(i, &name) {
+                self.status = e;
+            }
+            self.renaming = None;
+        }
+
+        // engine state and messages, at the bottom
+        let missing = match self.bottles.get(self.selected) {
+            Some(b) => b.runtime.is_none(),
+            None => !self.default_ready,
+        };
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(8.0);
+            if missing && !self.sample && self.installing.is_none() && link_button(ui, "Engine missing: set up…", palette(ui).accent) {
+                self.dialog = Dialog::Engine;
+            }
+            let note = match (self.status.is_empty(), missing && !self.sample) {
+                (false, _) => self.status.clone(),
+                (true, false) => "Engine ready".into(),
+                (true, true) => String::new(),
+            };
+            ui.add(egui::Label::new(RichText::new(note).size(11.0).color(palette(ui).dim)).wrap());
+        });
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let all = ui.max_rect();
+        Self::drag_window(ui, all);
+        let pal = palette(ui);
+        ui.painter().hline(all.x_range().expand(22.0), all.bottom() + 10.0, Stroke::new(1.0, pal.line));
+        let bottle = matches!(self.view, View::Bottle | View::Settings).then(|| self.bottles.get(self.selected)).flatten();
+        let title = match (bottle, self.view) {
+            (Some(b), _) => b.name.clone(),
+            (None, View::Running) => "Running".into(),
+            _ => "Library".into(),
+        };
+        let kind = bottle.map(|b| template_name(&b.template).to_string());
+        ui.horizontal_centered(|ui| {
+            ui.add(egui::Label::new(bold(title, 17.0)).truncate());
+            if let Some(kind) = kind {
+                ui.label(RichText::new(kind).size(12.0).color(pal.dim));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.install_button(ui);
+                if self.view == View::Bottle && ui.button("Settings").clicked() {
+                    self.view = View::Settings;
+                } else if self.view == View::Settings && ui.button("Programs").clicked() {
+                    self.view = View::Bottle;
+                }
+                if self.view != View::Settings {
+                    let width = (ui.available_width() - 8.0).clamp(60.0, 220.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search").desired_width(width).margin(Vec2::new(10.0, 7.0)));
+                }
+            });
+        });
+    }
+
+    /// The one main button. With several bottles and none open, it asks which one gets the program.
+    fn install_button(&mut self, ui: &mut egui::Ui) {
+        let pal = palette(ui);
+        let button = egui::Button::new(bold("Install program", 13.0).color(Color32::WHITE)).fill(pal.accent);
+        let choose = self.bottles.len() > 1 && matches!(self.view, View::Library | View::Running);
+        if !choose {
+            if ui.add_enabled(!self.bottles.is_empty(), button).clicked() {
+                self.install();
+            }
+            return;
+        }
+        let mut into = None;
+        egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+            for (i, b) in self.bottles.iter().enumerate() {
+                if ui.button(format!("Into '{}'…", b.name)).clicked() {
+                    into = Some(i);
                 }
             }
+        });
+        if let Some(i) = into {
+            self.selected = i;
+            self.install();
         }
     }
 
-    fn launchers_view(&mut self, ui: &mut egui::Ui) {
-        let Some(b) = self.bottles.get(self.selected) else {
+    fn content(&mut self, ui: &mut egui::Ui) {
+        if self.bottles.is_empty() {
             ui.vertical_centered(|ui| {
-                ui.add_space(ui.available_height() * 0.35);
-                ui.label(RichText::new("No Bottles").size(22.0).strong());
-                ui.label("A bottle is a separate Windows setup for your programs.");
+                ui.add_space(ui.available_height() * 0.3);
+                ui.label(bold("No bottles yet", 22.0));
+                ui.label(RichText::new("A bottle is a separate Windows setup for your programs.").color(palette(ui).dim));
                 ui.add_space(10.0);
-                if ui.button(RichText::new("Create a Bottle").size(14.0)).clicked() {
+                if ui.button("Create a bottle").clicked() {
                     self.open_new_dialog();
                 }
             });
             return;
-        };
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.label(RichText::new(&b.name).size(22.0).strong().color(Color32::from_rgb(28, 28, 30)));
-            ui.label(RichText::new(template_name(&b.template)).size(13.0).color(HEADER_GRAY));
-        });
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(4.0);
-        ui.label(RichText::new("  Installed Software").size(12.0).strong().color(HEADER_GRAY));
-        ui.add_space(8.0);
+        }
+        if self.view == View::Settings {
+            let width = ui.available_width().min(520.0);
+            let side = (ui.available_width() - width) / 2.0;
+            ui.horizontal_top(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    self.details(ui);
+                });
+            });
+            return;
+        }
+        if self.view == View::Library && self.search.is_empty() {
+            self.hero(ui);
+        }
+        self.grid(ui);
+    }
 
-        let q = self.search.to_lowercase();
-        let items: Vec<Launcher> = b.launchers.iter().filter(|l| l.name.to_lowercase().contains(&q)).cloned().collect();
+    /// "Jump back in": the program played last.
+    fn hero(&mut self, ui: &mut egui::Ui) {
+        let Some((path, when)) = self.last.clone() else { return };
+        let Some((i, l)) = self.bottles.iter().enumerate().find_map(|(i, b)| b.launchers.iter().find(|l| l.path == path).map(|l| (i, l.clone()))) else { return };
+        let picture = self.icon(ui.ctx(), i, &l.path);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), Sense::hover());
+        let hex = Color32::from_rgb;
+        look::gradient(ui.painter(), rect, 14.0, [(0.0, hex(21, 32, 92)), (0.7, hex(47, 82, 214)), (1.0, hex(61, 107, 224))]);
+        let icon_at = Rect::from_min_size(rect.min + Vec2::new(24.0, 22.0), Vec2::splat(76.0));
+        look::app_icon(ui, icon_at, picture.as_ref(), &l.name);
+        let days = when.elapsed().map_or(0, |d| d.as_secs() / 86_400);
+        let ago = match days {
+            0 => "today".to_string(),
+            1 => "yesterday".to_string(),
+            n => format!("{n} days ago"),
+        };
+        let p = ui.painter().with_clip_rect(rect.with_max_x(rect.right() - 130.0));
+        let soft = hex(219, 226, 255);
+        let x = icon_at.right() + 20.0;
+        p.text(pos2(x, rect.top() + 38.0), egui::Align2::LEFT_CENTER, "Jump back in", egui::FontId::proportional(13.0), soft);
+        p.text(pos2(x, rect.center().y + 1.0), egui::Align2::LEFT_CENTER, &l.name, egui::FontId::new(23.0, egui::FontFamily::Name("bold".into())), Color32::WHITE);
+        p.text(pos2(x, rect.bottom() - 36.0), egui::Align2::LEFT_CENTER, format!("{} · last played {ago}", self.bottles[i].name), egui::FontId::proportional(13.0), soft);
+        let button = Rect::from_center_size(pos2(rect.right() - 72.0, rect.center().y), Vec2::new(96.0, 36.0));
+        let label = if self.running(&l.path) { "Running" } else { "Play" };
+        let play = egui::Button::new(bold(label, 13.0).color(hex(21, 32, 92))).fill(Color32::WHITE);
+        if ui.place(button, play).clicked() && label == "Play" {
+            self.play(i, &l.path);
+        }
+        ui.add_space(16.0);
+    }
+
+    fn grid(&mut self, ui: &mut egui::Ui) {
+        let pal = palette(ui);
+        let items = self.shown();
         if items.is_empty() {
+            let installable = self.search.is_empty() && self.view != View::Running;
             ui.vertical_centered(|ui| {
                 ui.add_space(60.0);
-                ui.label(RichText::new("Nothing installed yet.").size(14.0).color(HEADER_GRAY));
+                let text = if !self.search.is_empty() {
+                    format!("No programs match '{}'.", self.search)
+                } else if self.view == View::Running {
+                    "Nothing is running.".into()
+                } else {
+                    "Nothing installed yet.".into()
+                };
+                ui.label(RichText::new(text).size(14.0).color(pal.dim));
                 ui.add_space(8.0);
-                if ui.button("Install Application into Bottle").clicked() {
-                    self.install();
+                if installable {
+                    self.install_button(ui);
                 }
             });
             return;
         }
         let mut run = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let tile = Vec2::new(112.0, 112.0);
-            let cols = ((ui.available_width() - 8.0) / tile.x).floor().max(1.0) as usize;
-            for row in items.chunks(cols) {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let columns = (ui.available_width() / 128.0).floor().max(1.0) as usize;
+            let tile = Vec2::new((ui.available_width() / columns as f32).floor(), 148.0);
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
+            for row in items.chunks(columns) {
                 ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    for l in row {
+                    for (i, l) in row {
+                        let picture = self.icon(ui.ctx(), *i, &l.path);
                         let (rect, resp) = ui.allocate_exact_size(tile, Sense::click());
-                        let p = ui.painter();
-                        if resp.hovered() {
-                            p.rect_filled(rect.shrink(2.0), CornerRadius::same(10), Color32::from_rgb(232, 236, 244));
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &l.name));
+                        if resp.hovered() || resp.has_focus() {
+                            ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::same(12), pal.field);
                         }
-                        let icon = egui::Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 40.0), Vec2::splat(56.0));
-                        let c = bottle_color(&l.name);
-                        p.rect_filled(icon, CornerRadius::same(13), c);
-                        let top = egui::Rect::from_min_max(icon.min, egui::pos2(icon.max.x, icon.center().y));
-                        p.rect_filled(top, CornerRadius { nw: 13, ne: 13, sw: 0, se: 0 }, c.lerp_to_gamma(Color32::WHITE, 0.18));
-                        p.text(icon.center(), egui::Align2::CENTER_CENTER, l.name.chars().next().unwrap_or('?').to_uppercase().to_string(), egui::FontId::proportional(26.0), Color32::WHITE);
-                        let label: String = if l.name.chars().count() > 16 { l.name.chars().take(15).chain(['…']).collect() } else { l.name.clone() };
-                        p.text(rect.center_top() + Vec2::new(0.0, 84.0), egui::Align2::CENTER_TOP, label, egui::FontId::proportional(12.0), Color32::from_rgb(30, 30, 32));
+                        if resp.has_focus() {
+                            ui.painter().rect_stroke(rect.shrink(2.0), CornerRadius::same(12), Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
+                        }
+                        let icon_at = Rect::from_center_size(rect.center_top() + Vec2::new(0.0, 50.0), Vec2::splat(80.0));
+                        look::app_icon(ui, icon_at, picture.as_ref(), &l.name);
+                        let mut job = egui::text::LayoutJob::simple(l.name.clone(), egui::FontId::proportional(13.0), pal.text, tile.x - 12.0);
+                        job.wrap.max_rows = 2;
+                        job.halign = egui::Align::Center;
+                        let name = ui.painter().layout_job(job);
+                        let below = 100.0 + name.size().y;
+                        ui.painter().galley(rect.center_top() + Vec2::new(0.0, 98.0), name, pal.text);
+                        let at = rect.center_top() + Vec2::new(0.0, below + 6.0);
+                        if self.running(&l.path) {
+                            let text = ui.painter().text(at + Vec2::new(6.0, 0.0), egui::Align2::CENTER_CENTER, "Running", egui::FontId::proportional(11.0), pal.ok);
+                            ui.painter().circle_filled(text.left_center() - Vec2::new(8.0, 0.0), 3.5, pal.ok);
+                        } else {
+                            ui.painter().text(at, egui::Align2::CENTER_CENTER, &self.bottles[*i].name, egui::FontId::proportional(11.0), pal.dim);
+                        }
                         let resp = resp.on_hover_text(l.path.to_string_lossy());
-                        if resp.double_clicked() {
-                            run = Some(l.path.clone());
+                        if resp.double_clicked() || (resp.has_focus() && ui.input(|k| k.key_pressed(egui::Key::Enter))) {
+                            run = Some((*i, l.path.clone()));
                         }
                         resp.context_menu(|ui| {
-                            if ui.button("Run").clicked() {
-                                run = Some(l.path.clone());
+                            if ui.button("Play").clicked() {
+                                run = Some((*i, l.path.clone()));
                             }
                         });
                     }
                 });
-                ui.add_space(6.0);
             }
         });
-        if let Some(p) = run {
-            self.run_file(&p);
+        if let Some((i, p)) = run {
+            self.play(i, &p);
         }
     }
 
@@ -863,17 +1065,17 @@ impl App {
             ui.add_space(8.0);
             section(ui, "BOTTLE ACTIONS", |ui| {
                 for a in ["Run Command", "Install Application into Bottle", "Open C: Drive", "Quit All Applications"] {
-                    if link_button(ui, a, ACCENT) {
+                    if link_button(ui, a, palette(ui).accent) {
                         action = Some(a);
                     }
                 }
-                if link_button(ui, "Delete Bottle", Color32::from_rgb(215, 50, 40)) {
+                if link_button(ui, "Delete Bottle", palette(ui).danger) {
                     action = Some("Delete Bottle");
                 }
             });
             section(ui, "CONTROL PANELS", |ui| {
                 for (n, _) in CONTROL_PANELS {
-                    if link_button(ui, n, ACCENT) {
+                    if link_button(ui, n, palette(ui).accent) {
                         action = Some(n);
                     }
                 }
@@ -884,16 +1086,16 @@ impl App {
             let gfx_ready = self.sample || (metal_ok && b.runtime.as_ref().is_some_and(|r| r.dxmt.is_some()));
             let msync_ok = self.sample || b.runtime.as_ref().is_some_and(|r| r.msync);
             section(ui, "BOTTLE DETAILS", |ui| {
-                ui.label(RichText::new("Description").size(12.0).color(HEADER_GRAY));
+                ui.label(RichText::new("Description").size(12.0).weak());
                 let r = ui.add(egui::TextEdit::multiline(&mut b.description).hint_text("Enter a description for this bottle").desired_rows(2).desired_width(f32::INFINITY));
                 changed |= r.lost_focus();
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Bottle Type:").size(12.0).color(HEADER_GRAY));
+                    ui.label(RichText::new("Bottle Type:").size(12.0).weak());
                     ui.label(template_name(&b.template));
                 });
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Applications:").size(12.0).color(HEADER_GRAY));
+                    ui.label(RichText::new("Applications:").size(12.0).weak());
                     ui.label(b.launchers.len().to_string());
                 });
             });
@@ -1039,9 +1241,9 @@ impl App {
                     ui.heading("Switch needs a Windows engine");
                     let mb: u64 = engine::BUILTIN.parts.iter().map(|p| p.bytes).sum::<u64>() / 1_000_000;
                     ui.label(format!("Programs run on Wine. Switch can download it for free (about {mb} MB, from github.com/Sikarugir-App), or you can choose a Wine folder you already have."));
-                    ui.label(RichText::new(engine::BUILTIN.label).size(11.0).color(HEADER_GRAY));
+                    ui.label(RichText::new(engine::BUILTIN.label).size(11.0).weak());
                     if engine::rosetta_missing() {
-                        ui.colored_label(RED, "This Mac also needs Rosetta. Run this in Terminal first:\nsoftwareupdate --install-rosetta");
+                        ui.colored_label(palette(ui).danger, "This Mac also needs Rosetta. Run this in Terminal first:\nsoftwareupdate --install-rosetta");
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -1083,7 +1285,7 @@ impl App {
                         ui.end_row();
                     });
                     if let Err(e) = &check {
-                        ui.colored_label(RED, e);
+                        ui.colored_label(palette(ui).danger, e);
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -1110,7 +1312,7 @@ impl App {
                         if ui.button("Cancel").clicked() {
                             close = true;
                         }
-                        if ui.button(RichText::new("Delete").color(RED)).clicked() {
+                        if ui.button(RichText::new("Delete").color(palette(ui).danger)).clicked() {
                             delete = true;
                         }
                     });
@@ -1187,7 +1389,7 @@ impl App {
 }
 
 fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::CollapsingHeader::new(RichText::new(title).size(11.0).strong().color(HEADER_GRAY)).default_open(true).show(ui, |ui| {
+    egui::CollapsingHeader::new(RichText::new(title).size(11.0).strong().weak()).default_open(true).show(ui, |ui| {
         add(ui);
         ui.add_space(4.0);
     });
@@ -1213,25 +1415,12 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
         resp.mark_changed();
     }
     let t = ui.ctx().animate_bool(resp.id, *on);
-    let bg = Color32::from_rgb(200, 200, 205).lerp_to_gamma(Color32::from_rgb(52, 199, 89), t);
+    let bg = palette(ui).sel.lerp_to_gamma(Color32::from_rgb(52, 199, 89), t);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(10), if ui.is_enabled() { bg } else { bg.gamma_multiply(0.5) });
     let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
     p.circle(egui::pos2(x, rect.center().y), 8.0, Color32::WHITE, Stroke::new(0.5, Color32::from_gray(180)));
     resp.changed()
-}
-
-fn bottle_color(name: &str) -> Color32 {
-    let h = name.bytes().fold(5381u32, |h, c| h.wrapping_mul(33) ^ c as u32);
-    const PALETTE: [Color32; 6] = [
-        Color32::from_rgb(0, 122, 255),
-        Color32::from_rgb(88, 86, 214),
-        Color32::from_rgb(255, 149, 0),
-        Color32::from_rgb(52, 199, 89),
-        Color32::from_rgb(255, 59, 48),
-        Color32::from_rgb(90, 200, 250),
-    ];
-    PALETTE[(h % 6) as usize]
 }
 
 fn sample_bottles() -> Vec<Bottle> {
@@ -1257,30 +1446,15 @@ impl eframe::App for App {
         self.poll_jobs();
         if self.scanned.elapsed() >= RESCAN_EVERY {
             self.scanned = Instant::now();
-            self.rescan_selected();
+            self.rescan();
         }
         ctx.request_repaint_after(RESCAN_EVERY);
-        egui::Panel::top("toolbar").exact_size(44.0).frame(egui::Frame::new().fill(Color32::from_rgb(246, 246, 248)).inner_margin(4)).show(ui, |ui| self.toolbar(ui));
-        egui::Panel::bottom("status").exact_size(24.0).frame(egui::Frame::new().fill(Color32::from_rgb(246, 246, 248)).inner_margin(egui::Margin::symmetric(10, 4))).show(ui, |ui| {
-            let txt = if !self.status.is_empty() {
-                self.status.clone()
-            } else {
-                format!("{} bottles", self.bottles.len())
-            };
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(txt).size(11.0).color(HEADER_GRAY));
-                let missing = match self.bottles.get(self.selected) {
-                    Some(b) => b.runtime.is_none(),
-                    None => !self.default_ready,
-                };
-                if missing && !self.sample && self.installing.is_none() && link_button(ui, "Engine missing: set up…", ACCENT) {
-                    self.dialog = Dialog::Engine;
-                }
-            });
-        });
-        egui::Panel::left("bottles").exact_size(210.0).resizable(false).frame(egui::Frame::new().fill(SIDEBAR_BG).inner_margin(egui::Margin::symmetric(10, 4))).show(ui, |ui| self.sidebar(ui));
-        egui::Panel::right("details").exact_size(280.0).resizable(false).frame(egui::Frame::new().fill(Color32::from_rgb(248, 248, 250)).inner_margin(egui::Margin::symmetric(12, 4))).show(ui, |ui| self.details(ui));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::WHITE).inner_margin(8)).show(ui, |ui| self.launchers_view(ui));
+        let pal = palette(ui);
+        let side = egui::Frame::new().fill(pal.side).inner_margin(egui::Margin::symmetric(10, 4));
+        egui::Panel::left("sidebar").exact_size(230.0).resizable(false).frame(side).show(ui, |ui| self.sidebar(ui));
+        let top = egui::Frame::new().fill(pal.bar).inner_margin(egui::Margin::symmetric(22, 10));
+        egui::Panel::top("header").exact_size(56.0).frame(top).show(ui, |ui| self.header(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(pal.win).inner_margin(egui::Margin::symmetric(22, 18))).show(ui, |ui| self.content(ui));
         self.dialogs(&ctx);
 
         if let Some(path) = self.screenshot.clone() {
@@ -1317,16 +1491,32 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
+    // for pictures of the window: sample data unless --live; light unless --dark
+    let live = args.iter().any(|a| a == "--live");
+    let theme = match (&screenshot, args.iter().any(|a| a == "--dark")) {
+        (None, _) => egui::ThemePreference::System,
+        (Some(_), true) => egui::ThemePreference::Dark,
+        (Some(_), false) => egui::ThemePreference::Light,
+    };
+    let start = match args.iter().position(|a| a == "--view").and_then(|i| args.get(i + 1)).map(String::as_str) {
+        Some("bottle") => View::Bottle,
+        Some("settings") => View::Settings,
+        _ => View::Library,
+    };
+    let viewport = egui::ViewportBuilder::default().with_inner_size([WIN_W, WIN_H]).with_min_inner_size([800.0, 480.0]).with_title("Switch").with_icon(egui::IconData::default());
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([WIN_W, WIN_H]).with_min_inner_size([800.0, 480.0]).with_title("Switch").with_icon(egui::IconData::default()),
+        viewport: viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false),
         ..Default::default()
     };
     eframe::run_native(
         "Switch",
         opts,
         Box::new(move |cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::light());
-            Ok(Box::new(App::new(app_dir(), screenshot)))
+            look::apply(&cc.egui_ctx);
+            cc.egui_ctx.set_theme(theme);
+            let mut app = App::new(app_dir(), screenshot, live);
+            app.view = start;
+            Ok(Box::new(app))
         }),
     )
 }
@@ -1358,7 +1548,7 @@ fn self_test() {
     assert_eq!(backend_label("wined3d"), "Wine");
 
     // create / settings round trip / rename / delete
-    let mut app = App::new(tmp.clone(), None);
+    let mut app = App::new(tmp.clone(), None, false);
     app.root = tmp.clone();
     app.reload();
     assert!(app.engine_for("").is_none() && matches!(app.dialog, Dialog::Engine));
@@ -1389,7 +1579,7 @@ fn self_test() {
     app.create_bottle("Fresh", "win10_64").unwrap();
     assert!(app.bottles[app.selected].launchers.is_empty());
     fs::write(tmp.join("Fresh/drive_c/Program Files/later.exe"), b"MZ").unwrap();
-    app.rescan_selected();
+    app.rescan();
     assert_eq!(app.bottles[app.selected].launchers.len(), 1);
     // Start Menu shortcuts are listed; Wine's own extras and doubles are not
     let fresh = tmp.join("Fresh/drive_c");
@@ -1397,9 +1587,37 @@ fn self_test() {
         fs::create_dir_all(fresh.join(f).parent().unwrap()).unwrap();
         fs::write(fresh.join(f), b"x").unwrap();
     }
-    app.rescan_selected();
+    app.rescan();
     assert_eq!(app.bottles[app.selected].launchers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["later", "My Tool"]);
     assert_eq!(windows_version("win11_64"), "win11");
+    app.delete_bottle();
+
+    // the library spans bottles, a bottle page doesn't; search narrows either
+    for (bottle, file) in [("One", "Zed.exe"), ("Two", "Able.exe")] {
+        app.create_bottle(bottle, "win10_64").unwrap();
+        let folder = tmp.join(bottle).join("drive_c/Program Files/X");
+        fs::create_dir_all(&folder).unwrap();
+        for f in [file, "UnityCrashHandler64.exe"] {
+            fs::write(folder.join(f), b"MZ").unwrap();
+        }
+    }
+    app.rescan();
+    let names = |app: &App| app.shown().into_iter().map(|(_, l)| l.name).collect::<Vec<_>>();
+    app.view = View::Library;
+    assert_eq!(names(&app), ["Able", "Zed"]);
+    app.search = "ze".into();
+    assert_eq!(names(&app), ["Zed"]);
+    app.search.clear();
+    app.view = View::Bottle;
+    app.selected = 0;
+    assert_eq!(names(&app), ["Zed"]);
+    app.view = View::Running;
+    assert!(names(&app).is_empty());
+    // what was played last survives a restart
+    let played = app.bottles[0].launchers[0].path.clone();
+    app.remember(&played);
+    assert_eq!(App::new(tmp.clone(), None, false).last.map(|l| l.0), Some(played));
+    app.delete_bottle();
     app.delete_bottle();
 
     // checksum gate
@@ -1461,6 +1679,8 @@ fn self_test() {
     fs::remove_file(fake.join("bin/wine")).unwrap();
     app.reload();
     assert!(app.bottles[0].runtime.is_none() && !app.bottles[0].engine.is_empty());
+
+    icon::self_test(&tmp);
 
     let _ = fs::remove_dir_all(&tmp);
     println!("self-test ok");

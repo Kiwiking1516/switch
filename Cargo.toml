@@ -10,5 +10,5 @@ edition = "2021"
 
 [dependencies]
 eframe = "0.36"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 rfd = "0.17"
