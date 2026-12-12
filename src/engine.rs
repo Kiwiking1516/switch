@@ -115,12 +115,60 @@ pub fn link_moltenvk(frameworks: &Path) {
     }
 }
 
+/// The engine's nsiproxy asks macOS for the TCP and UDP connection lists without saying how much room
+/// it has for the request number, so macOS refuses and every Windows program sees no connections. Steam
+/// then rejects its own window ("Unexpected Transport Error 0x3008"). This fills in the size first.
+/// Returns how many places changed; a build of the file that looks different is left alone.
+pub fn size_netstat_requests(file: &mut [u8]) -> usize {
+    let mut changed = 0;
+    for at in 0..file.len().saturating_sub(30) {
+        let f: [u8; 31] = file[at..at + 31].try_into().unwrap_or([0; 31]);
+        // push rbp; mov rbp,rsp; lea rdi,[name]; lea rsi,[number]; lea rdx,[size]; pop rbp; jmp sysctlnametomib
+        if f[..7] != [0x55, 0x48, 0x89, 0xe5, 0x48, 0x8d, 0x3d] || f[11..14] != [0x48, 0x8d, 0x35] || f[18..21] != [0x48, 0x8d, 0x15] || f[25..27] != [0x5d, 0xe9] {
+            continue;
+        }
+        let offset = |i: usize| i32::from_le_bytes([f[i], f[i + 1], f[i + 2], f[i + 3]]);
+        let name = file.get((at + 11).wrapping_add_signed(offset(7) as isize)..).unwrap_or_default();
+        if !name.starts_with(b"net.inet.tcp.pcblist64\0") && !name.starts_with(b"net.inet.udp.pcblist64\0") {
+            continue;
+        }
+        // Drop the unneeded stack frame to make room, and re-aim each instruction from its new place.
+        let mut new = [0x90u8; 31];
+        for (to, from) in [(0, 4), (7, 11), (14, 18)] {
+            new[to..to + 3].copy_from_slice(&f[from..from + 3]);
+            new[to + 3..to + 7].copy_from_slice(&(offset(from + 3) + 4).to_le_bytes());
+        }
+        new[21..25].copy_from_slice(&[0xc6, 0x02, 0x0c, 0xe9]); // mov byte [rdx], CTL_MAXNAME; jmp
+        new[25..29].copy_from_slice(&(offset(27) + 2).to_le_bytes());
+        file[at..at + 31].copy_from_slice(&new);
+        changed += 1;
+    }
+    changed
+}
+
+/// Apply `size_netstat_requests` to an installed engine.
+pub fn fix_netstat(wine: &Path) {
+    let file = wine.join("lib/wine/x86_64-unix/nsiproxy.so");
+    let Ok(mut bytes) = fs::read(&file) else { return };
+    if size_netstat_requests(&mut bytes) == 0 {
+        return;
+    }
+    // Change a copy and swap it in, so a running engine keeps the old file. macOS refuses changed
+    // code under its old signature, so sign the copy again.
+    let new = file.with_extension("new");
+    let signed = fs::copy(&file, &new).is_ok()
+        && fs::write(&new, &bytes).is_ok()
+        && Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&new).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+    let _ = if signed { fs::rename(&new, &file) } else { fs::remove_file(&new) };
+}
+
 /// A bottle's "Engine" value is the built-in id, or the folder the user chose.
 pub fn find(engines: &Path, value: &str) -> Option<Engine> {
     if value == BUILTIN.id {
         let dir = engines.join(value);
         let frameworks = dir.join("Frameworks");
         link_moltenvk(&frameworks);
+        fix_netstat(&dir.join("wine"));
         (frameworks.is_dir() && dir.join("dxmt").is_dir()).then(|| Engine::at(&dir.join("wine"), Some(frameworks)))?
     } else if Path::new(value).is_absolute() {
         Engine::at(Path::new(value), None)

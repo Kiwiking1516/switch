@@ -22,7 +22,7 @@ into it, double-click to run.
 - One library for every bottle's programs, shown with their own icons, with the last one played on top.
 - Light and dark, following the system.
 - Right-click a program to browse its local files in Finder.
-- Lists a bottle's programs from its Start Menu and Program Files.
+- Lists a bottle's programs from its Start Menu and Program Files; a bottle with Steam can show only Steam.
 - Fixes mouse input and the fullscreen button in Unity 6 games.
 - Per-bottle graphics and MSync settings.
 
@@ -87,8 +87,9 @@ Games built on Unity 6's new Input System read the mouse only as Windows "pointe
 Wine engine here (Wine 9 based) does not provide, so clicks did nothing (the game's `Player.log` shows
 `EnableMouseInPointer failed ... Call not implemented.`). Switch puts a small `version.dll` (`shim/`)
 next to any `UnityPlayer.dll` that asks for `EnableMouseInPointer`, and loads it with the override
-`version=n,b`. It never replaces a `version.dll` that is already there; to undo it for a game, delete
-that game's `version.dll`.
+`version=n,b`. It does this before each start and every few seconds while Switch is open, so games
+that Steam installs and starts itself get it too. It never replaces a `version.dll` that belongs to
+the game. Deleting the added file only lasts until the next check.
 
 The same DLL gives the game's titled window a resizable frame, so the macOS green fullscreen button works.
 

@@ -56,7 +56,7 @@ const REBOOT_TEXT: &str = "The bottle restarts to apply this, which closes the p
 const WIN_W: f32 = 1100.0;
 const WIN_H: f32 = 680.0;
 // Folders Wine creates itself; their programs are placeholders, not things the user installed.
-const WINE_EXTRAS: [&str; 3] = ["Internet Explorer", "Windows Media Player", "Windows NT"];
+const WINE_EXTRAS: [&str; 4] = ["Common Files", "Internet Explorer", "Windows Media Player", "Windows NT"];
 const QUICK_EXIT: Duration = Duration::from_secs(20);
 const RESCAN_EVERY: Duration = Duration::from_secs(2);
 
@@ -212,10 +212,23 @@ struct Bottle {
     metalfx: String,  // D3DM_ENABLE_METALFX
     nvext: String,    // DXMT_ENABLE_NVEXT
     retina: bool,     // RetinaMode
+    steam_only: bool, // SteamOnly
     logpixels: u32,
     launchers: Vec<Launcher>,
     engine: String,                  // pinned engine: built-in id or folder; "" = not yet
     runtime: Option<engine::Engine>, // what that resolves to on this Mac
+}
+
+fn is_steam(l: &Launcher) -> bool {
+    l.name.eq_ignore_ascii_case("steam")
+}
+
+/// A value in a bottle's cxbottle.conf.
+fn conf_value(text: &str, key: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let (k, v) = l.split_once('=')?;
+        (k.trim().trim_matches('"') == key).then(|| v.trim().trim_matches('"').replace("\\n", "\n"))
+    })
 }
 
 impl Bottle {
@@ -230,6 +243,7 @@ impl Bottle {
             metalfx: "0".into(),
             nvext: "0".into(),
             retina: false,
+            steam_only: false,
             logpixels: LOGPIXELS_DEFAULT,
             launchers: vec![],
             engine: String::new(),
@@ -253,12 +267,7 @@ impl Bottle {
             return None;
         }
         let text = fs::read_to_string(dir.join("cxbottle.conf")).ok()?;
-        let get = |key: &str| {
-            text.lines().find_map(|l| {
-                let (k, v) = l.split_once('=')?;
-                (k.trim().trim_matches('"') == key).then(|| v.trim().trim_matches('"').replace("\\n", "\n"))
-            })
-        };
+        let get = |key: &str| conf_value(&text, key);
         let mut b = Bottle::new(&name, dir.to_path_buf(), &get("Template").unwrap_or_else(|| DEFAULT_TEMPLATE.into()));
         b.description = get("Description").unwrap_or_default();
         b.engine = get("Engine").unwrap_or_default();
@@ -268,6 +277,7 @@ impl Bottle {
         b.metalfx = get("D3DM_ENABLE_METALFX").unwrap_or_else(|| "0".into());
         b.nvext = get("DXMT_ENABLE_NVEXT").unwrap_or_else(|| "0".into());
         b.retina = get("RetinaMode").is_some_and(|v| v.starts_with(['y', 'Y', 't', 'T', '1']));
+        b.steam_only = get("SteamOnly").is_some_and(|v| v == "y");
         b.logpixels = get("LogPixels").and_then(|v| v.parse().ok()).unwrap_or(LOGPIXELS_DEFAULT);
         b.scan();
         Some(b)
@@ -289,6 +299,9 @@ impl Bottle {
         if self.retina {
             text.push_str("\"RetinaMode\" = \"y\"\n");
         }
+        if self.steam_only {
+            text.push_str("\n[Library]\n\"SteamOnly\" = \"y\"\n");
+        }
         fs::write(self.dir.join("cxbottle.conf"), text)
     }
 
@@ -308,11 +321,20 @@ impl Bottle {
         found.retain(|l| !l.path.components().any(|p| WINE_EXTRAS.iter().any(|x| p.as_os_str() == *x)));
         found.sort_by(|a, b| natural_cmp(&a.name, &b.name));
         found.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+        // For a bottle where every game is started from inside Steam.
+        if self.steam_only && found.iter().any(is_steam) {
+            found.retain(is_steam);
+        }
         self.launchers = found;
     }
 }
 
 fn collect(dir: &Path, depth: u32, ext: &str, out: &mut Vec<Launcher>) {
+    // Steam's folder is full of its own helper programs. Its Start Menu shortcut starts Steam,
+    // so from the folder itself only the games belong in the list.
+    if ext == "exe" && dir.join("steam.exe").is_file() && dir.join("steamapps").is_dir() {
+        return collect(&dir.join("steamapps/common"), 2, ext, out);
+    }
     let Ok(rd) = fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
@@ -351,6 +373,11 @@ struct Job {
     program: PathBuf,
     setup: bool,
     started: Instant,
+}
+
+/// The engine used by bottles that haven't pinned one.
+fn default_engine(base: &Path) -> String {
+    fs::read_to_string(base.join("default-engine")).map(|s| s.trim().to_string()).unwrap_or_else(|_| engine::BUILTIN.id.into())
 }
 
 fn app_dir() -> PathBuf {
@@ -414,7 +441,7 @@ impl App {
     fn new(base: PathBuf, screenshot: Option<PathBuf>, live: bool) -> Self {
         let mut app = App {
             root: base.join("Bottles"),
-            default_engine: fs::read_to_string(base.join("default-engine")).map(|s| s.trim().to_string()).unwrap_or_else(|_| engine::BUILTIN.id.into()),
+            default_engine: default_engine(&base),
             base,
             default_ready: false,
             installing: None,
@@ -682,7 +709,7 @@ impl App {
     fn run_in_bottle(&mut self, args: &[String]) {
         let Some(mut cmd) = self.command(|e| &e.wine) else { return };
         if self.bottles[self.selected].runtime.as_ref().is_some_and(|r| r.frameworks.is_some()) {
-            unity::fix_games(&self.bottles[self.selected].dir.join("drive_c"));
+            unity::fix_games(&self.bottles[self.selected].dir.join("drive_c"), &mut unity::Seen::default());
         }
         cmd.args(args);
         if let Some(parent) = args.last().and_then(|f| Path::new(f).parent()).filter(|p| p.is_dir()) {
@@ -1136,6 +1163,16 @@ impl App {
                         .on_disabled_hover_text("This engine has no graphics layers");
                     });
                 });
+                let mut on = b.steam_only;
+                ui.add_enabled_ui(on || b.launchers.iter().any(is_steam), |ui| {
+                    if switch_row(ui, "Show Only Steam", &mut on) {
+                        b.steam_only = on;
+                        b.scan();
+                        changed = true;
+                    }
+                })
+                .response
+                .on_disabled_hover_text("Steam isn't installed in this bottle");
                 let mut on = msync_ok && b.msync_on();
                 ui.add_enabled_ui(msync_ok, |ui| {
                     if switch_row(ui, "MSync", &mut on) {
@@ -1527,6 +1564,15 @@ fn main() -> eframe::Result {
         viewport: viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false),
         ..Default::default()
     };
+    if screenshot.is_none() {
+        std::thread::spawn(|| {
+            let mut seen = unity::Seen::default();
+            loop {
+                fix_unity_bottles(&app_dir(), &mut seen);
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+    }
     eframe::run_native(
         "Switch",
         opts,
@@ -1538,6 +1584,20 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+/// Steam installs and starts games itself, so they never pass through Play: Switch also looks while it
+/// is open. Like Play, only in bottles on the built-in engine.
+fn fix_unity_bottles(base: &Path, seen: &mut unity::Seen) -> usize {
+    let default = default_engine(base);
+    let bottles = fs::read_dir(base.join("Bottles")).into_iter().flatten().flatten();
+    bottles
+        .filter_map(|e| {
+            let pinned = conf_value(&fs::read_to_string(e.path().join("cxbottle.conf")).ok()?, "Engine").unwrap_or_default();
+            let value = if pinned.is_empty() { &default } else { &pinned };
+            (value == engine::BUILTIN.id).then(|| unity::fix_games(&e.path().join("drive_c"), seen))
+        })
+        .sum()
 }
 
 /// Runnable self-check: `switch --self-test`.
@@ -1677,12 +1737,45 @@ fn self_test() {
     fs::create_dir_all(c.join("Stale")).unwrap();
     fs::write(c.join("Stale/UnityPlayer.dll"), b"MZ..EnableMouseInPointer..").unwrap();
     fs::write(c.join("Stale/version.dll"), b"MZ an older unity6_ptrfix build").unwrap();
-    assert_eq!(unity::fix_games(&tmp.join("unity/drive_c")), 2);
+    assert_eq!(unity::fix_games(&tmp.join("unity/drive_c"), &mut unity::Seen::default()), 2);
     assert_eq!(fs::read(c.join("Stale/version.dll")).unwrap().len(), include_bytes!("../shim/version.dll").len());
     assert_eq!(fs::read(c.join("Six/version.dll")).unwrap().len(), include_bytes!("../shim/version.dll").len());
     assert!(!c.join("Old/version.dll").exists());
     assert_eq!(fs::read(c.join("Own/version.dll")).unwrap(), b"theirs");
-    assert_eq!(unity::fix_games(&tmp.join("unity/drive_c")), 0);
+    assert_eq!(unity::fix_games(&tmp.join("unity/drive_c"), &mut unity::Seen::default()), 0);
+    // Steam installs and starts games itself: Switch looks for new ones while open, on its own engine only
+    let base = tmp.join("sweep");
+    let game = |bottle: &str, name: &str, player: &[u8]| {
+        let dir = base.join("Bottles").join(bottle).join("drive_c/Program Files (x86)/Steam/steamapps/common").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("UnityPlayer.dll"), player).unwrap();
+        dir
+    };
+    let asks = &b"MZ..EnableMouseInPointer.."[..];
+    let dirs: Vec<_> = [("Ours", engine::BUILTIN.id), ("Unpinned", ""), ("Custom", "/somewhere")]
+        .iter()
+        .map(|(bottle, pinned)| {
+            let dir = game(bottle, "Game", asks);
+            fs::write(base.join("Bottles").join(bottle).join("cxbottle.conf"), format!("[Bottle]\n\"Engine\" = \"{pinned}\"\n")).unwrap();
+            dir
+        })
+        .collect();
+    let mut seen = unity::Seen::default();
+    assert_eq!(fix_unity_bottles(&base, &mut seen), 2);
+    assert!(dirs[0].join("version.dll").is_file() && !dirs[2].join("version.dll").exists());
+    // one that doesn't ask is read only once, and looked at again when the file changes (Steam finishing it)
+    game("Ours", "Later", b"MZ..half");
+    assert_eq!((fix_unity_bottles(&base, &mut seen), seen.len()), (0, 1));
+    assert_eq!((fix_unity_bottles(&base, &mut seen), seen.len()), (0, 1));
+    let later = game("Ours", "Later", asks);
+    assert_eq!(fix_unity_bottles(&base, &mut seen), 1);
+    // an update swaps the file rather than rewriting it under a running game
+    fs::write(later.join("version.dll"), b"MZ an older unity6_ptrfix build").unwrap();
+    let mut held = fs::File::open(later.join("version.dll")).unwrap();
+    assert_eq!(fix_unity_bottles(&base, &mut seen), 1);
+    let mut old = String::new();
+    std::io::Read::read_to_string(&mut held, &mut old).unwrap();
+    assert_eq!(old, "MZ an older unity6_ptrfix build");
     // Vulkan: the engine archive ships libMoltenVK.dylib as a link to the loader, which has no driver
     let fw = tmp.join("vk/Frameworks");
     fs::create_dir_all(&fw).unwrap();
@@ -1694,6 +1787,52 @@ fn self_test() {
     engine::link_moltenvk(&fw);
     engine::link_moltenvk(&fw);
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("libMVK.dylib"));
+    // Steam brings dozens of helper programs: list Steam and its games, not those
+    let steam = tmp.join("steam-bottle");
+    for file in [
+        "ProgramData/Microsoft/Windows/Start Menu/Programs/Steam/Steam.lnk",
+        "Program Files (x86)/Steam/steam.exe",
+        "Program Files (x86)/Steam/GameOverlayUI.exe",
+        "Program Files (x86)/Steam/bin/drivers.exe",
+        "Program Files (x86)/Common Files/Steam/drivers.exe",
+        "Program Files (x86)/Steam/steamapps/common/My Game/MyGame.exe",
+    ] {
+        let path = steam.join("drive_c").join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"x").unwrap();
+    }
+    let mut b = Bottle::new("Steam games", steam, "win10_64");
+    b.scan();
+    assert_eq!(b.launchers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["MyGame", "Steam"]);
+    // "Show Only Steam" lists just Steam and is remembered; a bottle without Steam still lists everything
+    b.steam_only = true;
+    b.save().unwrap();
+    let mut saved = Bottle::load(&b.dir).unwrap();
+    assert!(saved.steam_only);
+    assert_eq!(saved.launchers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Steam"]);
+    fs::remove_file(b.dir.join("drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs/Steam/Steam.lnk")).unwrap();
+    saved.scan();
+    assert_eq!(saved.launchers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["MyGame"]);
+    // the engine's two connection-list requests get their buffer size, and nothing else changes
+    let request = |name_at: i32| -> Vec<u8> {
+        let lea = |reg: u8, disp: i32| [&[0x48, 0x8d, reg][..], &disp.to_le_bytes()].concat();
+        [vec![0x55, 0x48, 0x89, 0xe5], lea(0x3d, name_at - (64 + 11)), lea(0x35, 1000), lea(0x15, 2000), vec![0x5d, 0xe9], 3000i32.to_le_bytes().to_vec()].concat()
+    };
+    let mut code = vec![0u8; 160];
+    code[16..39].copy_from_slice(b"net.inet.tcp.pcblist64\0");
+    code[64..95].copy_from_slice(&request(16));
+    let other = code.clone();
+    assert_eq!(engine::size_netstat_requests(&mut code), 1);
+    // where each instruction points: (its end) + its 32-bit offset
+    let target = |b: &[u8], end: usize| end as i64 + i32::from_le_bytes(b[end - 4..end].try_into().unwrap()) as i64;
+    for (old_end, new_end) in [(75, 71), (82, 78), (89, 85), (95, 93)] {
+        assert_eq!(target(&code, new_end), target(&other, old_end));
+    }
+    assert_eq!(&code[85..89], &[0xc6, 0x02, 0x0c, 0xe9]); // mov byte [rdx], 12; jmp
+    assert_eq!(engine::size_netstat_requests(&mut code), 0); // already done
+    let mut unrelated = other.clone();
+    unrelated[16..23].copy_from_slice(b"kern.os");
+    assert_eq!(engine::size_netstat_requests(&mut unrelated), 0);
     // a pinned engine that disappears is reported, not swapped for another
     fs::remove_file(fake.join("bin/wine")).unwrap();
     app.reload();
