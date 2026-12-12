@@ -28,6 +28,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSMicrophoneUsageDescription</key><string>Windows games and programs you run in Switch can use the microphone, for example for voice chat.</string>
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP" 2>/dev/null || true
