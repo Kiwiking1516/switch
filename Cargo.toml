@@ -2,7 +2,7 @@
 name = "switch"
 license = "MIT"
 description = "Run Windows programs on a Mac with Wine"
-repository = "https://github.com/Kiwiking1516/switch-mac"
+repository = "https://github.com/Kiwiking1516/switch"
 rust-version = "1.95"
 publish = false
 version = "0.1.0"

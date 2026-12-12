@@ -2,16 +2,25 @@ name: Bug report
 description: Something doesn't work
 labels: [bug]
 body:
-  - type: input
-    attributes: {label: Windows program or game, description: Name and version}
-  - type: input
-    attributes: {label: Mac and macOS version, placeholder: "M2, macOS 15.5"}
+  - type: checkboxes
+    attributes:
+      label: Before you send
+      options:
+        - {label: I searched the existing issues, required: true}
+        - {label: This report is about one problem, required: true}
+        - {label: "I built the latest version (`git pull && sh bundle.sh`)", required: true}
+  - type: textarea
+    attributes: {label: Expected and actual}
     validations: {required: true}
   - type: textarea
     attributes: {label: Steps}
     validations: {required: true}
   - type: textarea
-    attributes: {label: Expected and actual}
-    validations: {required: true}
-  - type: textarea
     attributes: {label: Messages or logs, description: Remove your user name from paths first.}
+  - type: input
+    attributes: {label: Windows program or game, description: Name and version}
+  - type: input
+    attributes: {label: Switch commit, description: "Output of `git log -1 --format=%h` in the switch folder"}
+  - type: input
+    attributes: {label: Mac and macOS version, placeholder: "M2, macOS 15.5"}
+    validations: {required: true}

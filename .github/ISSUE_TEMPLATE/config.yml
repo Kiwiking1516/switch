@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting guide
+    url: https://github.com/Kiwiking1516/switch/blob/main/docs/GUIDE.md#when-something-doesnt-work
+    about: Fixes for common problems. Check here first.
+  - name: Existing issues
+    url: https://github.com/Kiwiking1516/switch/issues?q=is%3Aissue
+    about: Your problem may already be reported.

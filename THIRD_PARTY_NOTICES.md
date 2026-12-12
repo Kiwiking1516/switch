@@ -18,6 +18,9 @@ Full licence: [shim/LICENSE-upstream](shim/LICENSE-upstream).
 
 The Sikarugir repositories publish no licence file of their own.
 
+After downloading, Switch changes two engine files on your Mac (`nsiproxy.so` and `winegstreamer.dll`)
+and re-points the MoltenVK library link. The changes are in [`src/engine.rs`](src/engine.rs).
+
 ## Rust dependencies
 
 Fetched by Cargo when you build; listed with versions in `Cargo.lock`. Run `cargo metadata` to see each

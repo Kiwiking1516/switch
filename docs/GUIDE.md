@@ -47,18 +47,18 @@ Rust 1.95 or later: follow [rustup.rs](https://rustup.rs), then open a new Termi
 Get Switch:
 
 ```bash
-git clone https://github.com/Kiwiking1516/switch-mac.git
+git clone https://github.com/Kiwiking1516/switch.git
 ```
 
 Build it into your Applications folder:
 
 ```bash
-cd switch-mac && sh bundle.sh
+cd switch && sh bundle.sh
 ```
 
 Open **Switch** from Applications.
 
-To update later, run this inside the `switch-mac` folder:
+To update later, run this inside the `switch` folder:
 
 ```bash
 git pull && sh bundle.sh
@@ -171,5 +171,5 @@ To remove Switch, delete `Switch.app` and that folder. This also deletes everyth
 | A game runs hot or stutters | Cap its frame rate and lower its quality settings |
 
 Switch is early software, tested on one Mac. Some programs will not run. If you report a problem on
-[GitHub](https://github.com/Kiwiking1516/switch-mac/issues), include your Mac model, macOS version,
+[GitHub](https://github.com/Kiwiking1516/switch/issues), include your Mac model, macOS version,
 the program and the message Switch showed.

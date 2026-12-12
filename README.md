@@ -8,7 +8,13 @@ Free and open source.
 Switch is a small Rust + egui app that manages Wine "bottles": create one, install a Windows program
 into it, double-click to run.
 
-**New here? Read the [user guide](docs/GUIDE.md).**
+<p align="center">
+<a href="https://github.com/Kiwiking1516/switch/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Kiwiking1516/switch/actions/workflows/ci.yml/badge.svg"></a>
+<img alt="Licence: MIT" src="https://img.shields.io/badge/licence-MIT-blue">
+<img alt="Platform: macOS 14+, Apple Silicon" src="https://img.shields.io/badge/macOS%2014%2B-Apple%20Silicon-black">
+</p>
+
+**New here? Read the [user guide](docs/GUIDE.md).** Or jump to [Install](#install) and [Troubleshooting](#troubleshooting).
 
 ![Switch main window](docs/screenshot.png)
 
@@ -47,11 +53,11 @@ Windows Steam runs inside a bottle, so games are bought, installed and started f
 ## Install
 
 ```bash
-git clone https://github.com/Kiwiking1516/switch-mac.git
+git clone https://github.com/Kiwiking1516/switch.git
 ```
 
 ```bash
-cd switch-mac && sh bundle.sh
+cd switch && sh bundle.sh
 ```
 
 This builds `Switch.app` into `/Applications`. To put it elsewhere: `sh bundle.sh ~/Desktop`.
@@ -75,10 +81,15 @@ Steam, settings and fixes.
 | Bottles and engine | `~/Library/Application Support/Switch/` |
 | Downloads | the engine and support libraries from [Sikarugir](https://github.com/Sikarugir-App)'s GitHub releases |
 
-To uninstall, delete `Switch.app` and that folder. Deleting the folder deletes everything installed
-in your bottles, including saved games.
+Switch also repairs two files in the engine it downloaded (the network connection list and the video
+reader) and re-points one Vulkan library link. An engine folder you choose yourself is left alone.
 
 Switch has no accounts and no analytics. Programs you run inside it can use the network like any other.
+
+## Uninstall
+
+Delete `Switch.app` and `~/Library/Application Support/Switch/`. Deleting that folder deletes everything
+installed in your bottles, including saved games.
 
 ## Known limits
 

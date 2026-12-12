@@ -1,2 +1,6 @@
 target/
 .DS_Store
+.env*
+*.pem
+*.p12
+*.key
