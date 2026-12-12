@@ -21,6 +21,7 @@ into it, double-click to run.
 - Direct3D 10/11 drawn with Metal through DXMT; Vulkan through MoltenVK.
 - One library for every bottle's programs, shown with their own icons, with the last one played on top.
 - Light and dark, following the system.
+- Right-click a program to browse its local files in Finder.
 - Lists a bottle's programs from its Start Menu and Program Files.
 - Fixes mouse input and the fullscreen button in Unity 6 games.
 - Per-bottle graphics and MSync settings.

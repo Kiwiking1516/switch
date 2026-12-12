@@ -2,7 +2,7 @@
 
 use image::{ImageFormat, RgbaImage};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAX_EXE: u64 = 512 << 20;
 const RT_ICON: usize = 3;
@@ -98,15 +98,19 @@ fn lnk_target(b: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(narrow.split(|c| *c == 0).next()?).into_owned())
 }
 
+/// The program file itself: what a Start Menu shortcut points to, or the .exe as it is.
+pub fn program_file(program: &Path, drive_c: &Path) -> Option<PathBuf> {
+    if !program.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+        return Some(program.to_path_buf());
+    }
+    let target = lnk_target(&fs::read(program).ok()?)?;
+    let rest = target.strip_prefix("C:\\").or_else(|| target.strip_prefix("c:\\"))?;
+    Some(rest.split('\\').filter(|part| *part != "..").fold(drive_c.to_path_buf(), |path, part| path.join(part)))
+}
+
 /// The icon of a program in a bottle. None = no picture to show.
 pub fn load(program: &Path, drive_c: &Path) -> Option<RgbaImage> {
-    let exe = if program.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
-        let target = lnk_target(&fs::read(program).ok()?)?;
-        let rest = target.strip_prefix("C:\\").or_else(|| target.strip_prefix("c:\\"))?;
-        rest.split('\\').filter(|part| *part != "..").fold(drive_c.to_path_buf(), |path, part| path.join(part))
-    } else {
-        program.to_path_buf()
-    };
+    let exe = program_file(program, drive_c)?;
     if fs::metadata(&exe).ok()?.len() > MAX_EXE {
         return None;
     }
@@ -206,6 +210,9 @@ pub fn self_test(tmp: &Path) {
     let shortcut = c.join("My Game.lnk");
     std::fs::write(&shortcut, &lnk).unwrap();
     assert_eq!(load(&shortcut, &c).expect("icon through a shortcut").width(), 2);
+    // "Browse Local Files" goes to the program, not to the Start Menu folder
+    assert_eq!(program_file(&shortcut, &c), Some(game.join("game.exe")));
+    assert_eq!(program_file(&game.join("old.exe"), &c), Some(game.join("old.exe")));
 
     // damaged files give no picture, and never a crash
     for (file, whole) in [(game.join("cut.exe"), &exe), (c.join("cut.lnk"), &lnk)] {

@@ -558,6 +558,18 @@ impl App {
         }
     }
 
+    /// Open the program's folder in Finder with its file selected.
+    fn browse(&mut self, bottle: usize, program: &Path) {
+        if self.sample {
+            return;
+        }
+        // a shortcut whose program is gone still shows where the shortcut is
+        let file = icon::program_file(program, &self.bottles[bottle].dir.join("drive_c")).filter(|f| f.exists()).unwrap_or_else(|| program.to_path_buf());
+        if let Err(e) = Command::new("open").arg("-R").arg(file).spawn() {
+            self.status = format!("Couldn't open the folder: {e}");
+        }
+    }
+
     fn play(&mut self, bottle: usize, program: &Path) {
         self.selected = bottle;
         let before = self.jobs.len();
@@ -1003,6 +1015,7 @@ impl App {
             return;
         }
         let mut run = None;
+        let mut browse = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let columns = (ui.available_width() / 128.0).floor().max(1.0) as usize;
             let tile = Vec2::new((ui.available_width() / columns as f32).floor(), 148.0);
@@ -1042,6 +1055,9 @@ impl App {
                             if ui.button("Play").clicked() {
                                 run = Some((*i, l.path.clone()));
                             }
+                            if ui.button("Browse Local Files").clicked() {
+                                browse = Some((*i, l.path.clone()));
+                            }
                         });
                     }
                 });
@@ -1049,6 +1065,9 @@ impl App {
         });
         if let Some((i, p)) = run {
             self.play(i, &p);
+        }
+        if let Some((i, p)) = browse {
+            self.browse(i, &p);
         }
     }
 
