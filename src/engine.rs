@@ -148,18 +148,49 @@ pub fn size_netstat_requests(file: &mut [u8]) -> usize {
 
 /// Apply `size_netstat_requests` to an installed engine.
 pub fn fix_netstat(wine: &Path) {
-    let file = wine.join("lib/wine/x86_64-unix/nsiproxy.so");
-    let Ok(mut bytes) = fs::read(&file) else { return };
-    if size_netstat_requests(&mut bytes) == 0 {
+    // macOS refuses changed code under its old signature, so the copy is signed again.
+    patch(&wine.join("lib/wine/x86_64-unix/nsiproxy.so"), size_netstat_requests, |new| {
+        Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(new).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    });
+}
+
+/// Apply `size_stream_requests` to an installed engine.
+pub fn fix_video_size(wine: &Path) {
+    patch(&wine.join("lib/wine/i386-windows/winegstreamer.dll"), size_stream_requests, |_| true);
+}
+
+/// Change a copy of an engine file and swap it in, so a running engine keeps the old one.
+fn patch(file: &Path, change: fn(&mut [u8]) -> usize, finish: fn(&Path) -> bool) {
+    let Ok(mut bytes) = fs::read(file) else { return };
+    if change(&mut bytes) == 0 {
         return;
     }
-    // Change a copy and swap it in, so a running engine keeps the old file. macOS refuses changed
-    // code under its old signature, so sign the copy again.
     let new = file.with_extension("new");
-    let signed = fs::copy(&file, &new).is_ok()
-        && fs::write(&new, &bytes).is_ok()
-        && Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&new).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
-    let _ = if signed { fs::rename(&new, &file) } else { fs::remove_file(&new) };
+    let ready = fs::copy(file, &new).is_ok() && fs::write(&new, &bytes).is_ok() && finish(&new);
+    let _ = if ready { fs::rename(&new, file) } else { fs::remove_file(&new) };
+}
+
+/// Some games keep a video in memory and answer "how big is it?" with success and no size. Wine's
+/// video reader then takes leftover memory for the size, reads past the end, and the game dies on a
+/// black screen (Call of Juarez Gunslinger). This asks by seeking to the end instead.
+/// Returns how many places changed; a build of the file that looks different is left alone.
+pub fn size_stream_requests(file: &mut [u8]) -> usize {
+    // IStream_Stat(stream, &stat, STATFLAG_NONAME) in the 32-bit winegstreamer.dll; `stat` sits at [ebp+at_stat]
+    const BEFORE: [u8; 12] = [0x8b, 0x06, 0xc7, 0x44, 0x24, 0x08, 1, 0, 0, 0, 0x8d, 0x55];
+    const AFTER: [u8; 13] = [0x89, 0x34, 0x24, 0x89, 0x54, 0x24, 0x04, 0xff, 0x50, 0x30, 0x83, 0xec, 0x0c];
+    let mut changed = 0;
+    for at in 0..file.len().saturating_sub(25) {
+        if file[at..at + 12] != BEFORE || file[at + 13..at + 26] != AFTER {
+            continue;
+        }
+        let at_size = file[at + 12].wrapping_add(8); // stat.cbSize
+        // Seek(stream, 0, STREAM_SEEK_END, &stat.cbSize): lea edx; push edx, 2, 0, 0, esi; call [vtable+0x14]
+        let seek = [0x8d, 0x55, at_size, 0x52, 0x6a, 0x02, 0x6a, 0x00, 0x6a, 0x00, 0x56, 0x8b, 0x06, 0xff, 0x50, 0x14];
+        file[at..at + 16].copy_from_slice(&seek);
+        file[at + 16..at + 26].fill(0x90);
+        changed += 1;
+    }
+    changed
 }
 
 /// A bottle's "Engine" value is the built-in id, or the folder the user chose.
@@ -169,6 +200,7 @@ pub fn find(engines: &Path, value: &str) -> Option<Engine> {
         let frameworks = dir.join("Frameworks");
         link_moltenvk(&frameworks);
         fix_netstat(&dir.join("wine"));
+        fix_video_size(&dir.join("wine"));
         (frameworks.is_dir() && dir.join("dxmt").is_dir()).then(|| Engine::at(&dir.join("wine"), Some(frameworks)))?
     } else if Path::new(value).is_absolute() {
         Engine::at(Path::new(value), None)

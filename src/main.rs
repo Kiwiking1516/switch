@@ -1813,6 +1813,18 @@ fn self_test() {
     fs::remove_file(b.dir.join("drive_c/ProgramData/Microsoft/Windows/Start Menu/Programs/Steam/Steam.lnk")).unwrap();
     saved.scan();
     assert_eq!(saved.launchers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["MyGame"]);
+    // the video reader measures a stream by seeking to its end: some games answer "how big?" with nothing
+    let ask = [&[0x8b, 0x06, 0xc7, 0x44, 0x24, 0x08, 1, 0, 0, 0, 0x8d, 0x55, 0xa8, 0x89, 0x34, 0x24, 0x89, 0x54, 0x24, 0x04, 0xff, 0x50, 0x30, 0x83, 0xec, 0x0c][..], &[0x85, 0xc0]].concat();
+    let mut code = [&[0x90; 5][..], &ask, &[0x90; 40]].concat();
+    assert_eq!(engine::size_stream_requests(&mut code), 1);
+    // Seek(stream, 0, STREAM_SEEK_END, &stat.cbSize): the size field is 8 bytes into the STATSTG at -0x58
+    assert_eq!(&code[5..21], &[0x8d, 0x55, 0xb0, 0x52, 0x6a, 0x02, 0x6a, 0x00, 0x6a, 0x00, 0x56, 0x8b, 0x06, 0xff, 0x50, 0x14]);
+    assert!(code[21..31].iter().all(|b| *b == 0x90));
+    assert_eq!(&code[31..33], &[0x85, 0xc0]); // the check of the result stays
+    assert_eq!(engine::size_stream_requests(&mut code), 0); // already done
+    let mut other = [&[0x90; 5][..], &ask, &[0x90; 40]].concat();
+    other[5 + 22] = 0x34; // some other method
+    assert_eq!(engine::size_stream_requests(&mut other), 0);
     // the engine's two connection-list requests get their buffer size, and nothing else changes
     let request = |name_at: i32| -> Vec<u8> {
         let lea = |reg: u8, disp: i32| [&[0x48, 0x8d, reg][..], &disp.to_le_bytes()].concat();

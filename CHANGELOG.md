@@ -9,6 +9,7 @@ First public version.
 - Library of all programs with their real icons, a Running view, light and dark appearance.
 - Right-click a program: Play or Browse Local Files.
 - Repairs the engine's list of network connections, so Windows Steam opens instead of showing "Unexpected Transport Error (0x3008)".
+- Repairs how the engine measures in-memory videos, so games such as Call of Juarez Gunslinger no longer crash to a black screen at the intro.
 - Steam's games appear in the library; its internal helper programs no longer do.
 - A bottle can show only Steam in the library (bottle settings, "Show Only Steam").
 - Own Wine engine, downloaded on first use and checked against a pinned SHA-256.
