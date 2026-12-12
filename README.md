@@ -37,47 +37,6 @@ Windows Steam runs inside a bottle, so games are bought, installed and started f
 2. In a bottle, choose **Install Application into Bottle** and pick that file.
 3. Sign in and install a game. **Show Only Steam** in the bottle's settings keeps the library to one icon.
 
-The Wine engine hides the Mac's network connections from Windows programs, which made Steam stop with
-"Unexpected Transport Error (0x3008)". Switch repairs this by itself.
-
-### Tested
-
-<table><tr>
-<td width="33%" align="center"><a href="https://store.steampowered.com/app/5586490/"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/5586490/3bec286a0d2318cdc80d6b6dc2bd9ac4cdaff37e/header.jpg" width="260" alt="Untangle The Internet (demo)"></a><br><b>Untangle The Internet (demo)</b><br><sub>Installed from Steam; mouse and keyboard work</sub></td>
-</tr></table>
-
-### Popular games: what to expect
-
-Picked from Steam's most-played list on 12 December 2026. **None of the games below has been tried with
-Switch.** The notes come from each game's Steam requirements and, for anti-cheat, from
-[Are We Anti-Cheat Yet?](https://areweanticheatyet.com/), which tracks Linux.
-
-**Windows only, might run**
-
-<table><tr>
-<td width="33%" align="center"><a href="https://store.steampowered.com/app/730/"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/730/162664aa5da85f418105350c5d67ca565f6c3713/header.jpg" width="260" alt="Counter-Strike 2"></a><br><b>Counter-Strike 2</b><br><sub>DirectX 11. Online, protected by VAC</sub></td>
-<td width="33%" align="center"><a href="https://store.steampowered.com/app/230410/"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/230410/5d14c0d5b8f09af3b7ee5f84aea51c1e0a357076/header.jpg" width="260" alt="Warframe"></a><br><b>Warframe</b><br><sub>DirectX 11</sub></td>
-<td width="33%" align="center"><a href="https://store.steampowered.com/app/440/"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/440/header.jpg" width="260" alt="Team Fortress 2"></a><br><b>Team Fortress 2</b><br><sub>Online, protected by VAC</sub></td>
-</tr></table>
-
-**Will not run:** Switch has no anti-cheat support and no DirectX 12.
-
-<table><tr>
-<td width="33%" align="center"><a href="https://store.steampowered.com/app/578080/"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/578080/841ea38bc58cabb70aef65365cf50bc2d79329d9/header.jpg" width="260" alt="PUBG: Battlegrounds"></a><br><b>PUBG: Battlegrounds</b><br><sub>Anti-cheat</sub></td>
-<td width="33%" align="center"><a href="https://store.steampowered.com/app/1172470/"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1172470/4219c147f1e094297c726d537518babba7f3ae2d/header.jpg" width="260" alt="Apex Legends"></a><br><b>Apex Legends</b><br><sub>Anti-cheat and DirectX 12</sub></td>
-<td width="33%" align="center"><a href="https://store.steampowered.com/app/359550/"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/359550/115300433a2281080a7227de8b09e1e120b33c40/header_alt_assets_29.jpg" width="260" alt="Rainbow Six Siege"></a><br><b>Rainbow Six Siege</b><br><sub>Anti-cheat and DirectX 12</sub></td>
-</tr></table>
-
-**No need for Switch:** use Steam for Mac.
-
-<table><tr>
-<td width="33%" align="center"><a href="https://store.steampowered.com/app/570/"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/570/header.jpg" width="260" alt="Dota 2"></a><br><b>Dota 2</b><br><sub>Has a Mac version</sub></td>
-<td width="33%" align="center"><a href="https://store.steampowered.com/app/413150/"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/413150/header.jpg" width="260" alt="Stardew Valley"></a><br><b>Stardew Valley</b><br><sub>Has a Mac version</sub></td>
-<td width="33%" align="center"><a href="https://store.steampowered.com/app/1030300/"><img src="https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1030300/825cc71ed73a41c2c172be2ed8c4d970838a4720/header.jpg" width="260" alt="Hollow Knight: Silksong"></a><br><b>Hollow Knight: Silksong</b><br><sub>Has a Mac version</sub></td>
-</tr></table>
-
-<sub>Game art is loaded from Steam's store and belongs to each game's publisher.</sub>
-
 ## Requirements
 
 - A Mac with Apple Silicon and macOS 14 or later (tested on macOS 26 only).

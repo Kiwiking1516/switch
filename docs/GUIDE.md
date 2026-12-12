@@ -119,8 +119,7 @@ Tips:
 
 - Start Steam games from inside Steam. Many of them close at once when Steam isn't running.
 - **Settings > Show Only Steam** keeps the library to the one Steam icon.
-- Not every game runs. Games with anti-cheat or that need DirectX 12 won't. See
-  [what to expect](../README.md#popular-games-what-to-expect).
+- Not every game runs. Games with anti-cheat or that need DirectX 12 won't.
 
 Games from other stores, or old discs, install like any other program.
 
