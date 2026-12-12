@@ -5,7 +5,7 @@ description = "Run Windows programs on a Mac with Wine"
 repository = "https://github.com/Kiwiking1516/switch"
 rust-version = "1.95"
 publish = false
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 
 [dependencies]

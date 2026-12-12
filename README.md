@@ -20,7 +20,7 @@ into it, double-click to run.
 
 *Sample library with Windows games and programs; most have not been tried in Switch. Icons belong to their owners.*
 
-> **Status: early (0.1.0).** Tested on one Apple Silicon Mac. Expect programs that don't run.
+> **Status: early (0.1.1).** Tested on one Apple Silicon Mac. Expect programs that don't run.
 
 ## Features
 

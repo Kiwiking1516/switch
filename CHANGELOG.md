@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1 (2026-12-12)
 
 ### Fixed
 - A game that opens the microphone (voice chat) no longer freezes: Switch now declares that it uses the microphone, so macOS can ask you for permission.
