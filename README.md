@@ -8,9 +8,11 @@ Free and open source.
 Switch is a small Rust + egui app that manages Wine "bottles": create one, install a Windows program
 into it, double-click to run.
 
+**New here? Read the [user guide](docs/GUIDE.md).**
+
 ![Switch main window](docs/screenshot.png)
 
-*The screenshot shows sample data.*
+*Sample library with Windows games and programs; most have not been tried in Switch. Icons belong to their owners.*
 
 > **Status: early (0.1.0).** Tested on one Apple Silicon Mac. Expect programs that don't run.
 
@@ -99,6 +101,9 @@ The app is not signed or notarized by Apple. One you build yourself opens normal
 another Mac is blocked at first open: allow it in System Settings > Privacy & Security.
 
 ## First use
+
+The [user guide](docs/GUIDE.md) walks through everything: bottles, installing programs and games,
+Steam, settings and fixes.
 
 1. Create a bottle (a self-contained Windows folder).
 2. Accept the engine download.
